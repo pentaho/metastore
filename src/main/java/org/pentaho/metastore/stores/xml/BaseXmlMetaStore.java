@@ -16,6 +16,10 @@ package org.pentaho.metastore.stores.xml;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import org.pentaho.metastore.api.BaseMetaStore;
 import org.pentaho.metastore.api.IMetaStore;
@@ -38,11 +42,13 @@ import java.util.Collections;
  */
 public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMetaStore {
 
+  private static final Logger LOG = Logger.getLogger( BaseXmlMetaStore.class.getName() );
   private final XmlMetaStoreCache metaStoreCache;
   // root path. This is never interpreted by this class directly, but is used to
   // generate paths for subclasses to use.
   private volatile String rootFolder;
   public static final String READONLY_FILE_NAME = ".readonly";
+  private final AtomicReference<Boolean> readOnly = new AtomicReference<>();
 
   /**
    *
@@ -71,19 +77,34 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
   }
 
   /**
-   * True if a .readonly marker file exists at the root of this metastore.
+   * True if a {@code .readonly} marker file exists at the root of this metastore.
    * <p>
-   * Read-only mode overrides .lock while the marker exists, locking is skipped entirely, so an
-   * existing (even stale) .lock file has no effect, and all write operations are rejected.
-   * 
+   * The marker is checked once per store instance, on first use, and the result is kept for the life of the
+   * instance. Creating or removing the file has no effect on an existing instance; it applies to instances
+   * created afterwards (for example each new Kitchen run) or after a restart of a long-lived server. Because the
+   * mode cannot change mid-life, lockStore() and unlockStore() always agree on whether a lock was taken.
+   * <p>
+   * Read-only mode overrides {@code .lock}: locking is skipped entirely, an existing (even stale) {@code .lock}
+   * has no effect, and all write operations are rejected. Create the marker when no writers are active.
    * Never throws: if the check fails, the store behaves as before (not read-only).
    */
   protected boolean isReadOnly() {
-    try {
-      return pathExists( rootFolder + "/" + READONLY_FILE_NAME );
-    } catch ( MetaStoreException e ) {
-      return false;
+    Boolean cached = readOnly.get();
+    if ( cached == null ) {
+      boolean found;
+      try {
+        found = pathExists( rootFolder + "/" + READONLY_FILE_NAME );
+      } catch ( MetaStoreException e ) {
+        found = false;
+      }
+      // Only the thread that wins the race sets the value, so the message is logged once per instance
+      if ( readOnly.compareAndSet( null, found ) && found ) {
+        LOG.log( Level.INFO, "Metastore {0} is read-only ({1} file found): locking is disabled and write "
+            + "operations will be rejected.", new Object[] { getRootFolder(), READONLY_FILE_NAME } );
+      }
+      cached = readOnly.get();
     }
+    return cached;
   }
 
   protected void assertWritable() throws MetaStoreException {
@@ -103,12 +124,14 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
   /**
    * Set the root folder. This will be the exact path that the metastore will operate in (namespaces will be created
    * immediately below this). It will not have XmlUtil.META_FOLDER_NAME appended.
-   *
+   * <p>
+   * Setting the rootFolder clears the .readonly cached value and will check again on first use.
    *
    * @param rootFolder
    */
   public void setRootFolder( String rootFolder ) {
     this.rootFolder = rootFolder;
+    readOnly.set( null );
   }
 
   @Override
