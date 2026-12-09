@@ -28,6 +28,10 @@ import org.pentaho.metastore.api.exceptions.MetaStoreElementTypeExistsException;
 import org.pentaho.metastore.api.exceptions.MetaStoreException;
 import org.pentaho.metastore.api.exceptions.MetaStoreNamespaceExistsException;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicReference;
+
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * An abstract base class for XML file-based metastores.
@@ -43,6 +47,9 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
   // generate paths for subclasses to use.
   private volatile String rootFolder;
   public static final String READONLY_FILE_NAME = ".readonly";
+  private final AtomicReference<ReadOnlyState> readOnlyState = new AtomicReference<>();
+
+  private static final Logger LOG = Logger.getLogger( BaseXmlMetaStore.class.getName() );
 
   /**
    *
@@ -70,18 +77,52 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
     return new AutomaticXmlMetaStoreCache();
   }
 
+  private static final class ReadOnlyState {
+    private final String root;
+    private final boolean readOnly;
+
+    private ReadOnlyState( String root, boolean readOnly ) {
+      this.root = root;
+      this.readOnly = readOnly;
+    }
+  }
+
   /**
    * True if a {@code .readonly} marker file exists at the root of this metastore.
    * <p>
-   * Read-only mode overrides {@code .lock}: while the marker exists, locking is skipped entirely, so an
-   * existing (even stale) {@code .lock} file has no effect, and all write operations are rejected.
+   * The marker is intended to be deployed with the metastore, not created or removed at runtime. It is checked
+   * once per root folder, on first use, and the result is kept while the root stays the same. Creating or
+   * removing the file has no effect on an existing instance; it applies to instances created afterwards (for
+   * example each new Kitchen run) or after a restart of a long-lived server. If the root folder is changed with
+   * {@code setRootFolder}, the marker is checked again for the new root.
+   * <p>
+   * Read-only mode overrides {@code .lock}: locking is skipped entirely, an existing (even stale) {@code .lock}
+   * has no effect, and all write operations are rejected.
    * Never throws: if the check fails, the store behaves as before (not read-only).
    */
   protected boolean isReadOnly() {
-    try {
-      return pathExists( getRootFolder() + "/" + READONLY_FILE_NAME );
-    } catch ( MetaStoreException e ) {
-      return false;
+    while ( true ) {
+      String root = rootFolder;
+      ReadOnlyState state = readOnlyState.get();
+      if ( state != null && state.root.equals( root ) ) {
+        return state.readOnly;                       // cached answer for this exact root
+      }
+      boolean found;
+      try {
+        found = pathExists( root + "/" + READONLY_FILE_NAME );
+      } catch ( MetaStoreException e ) {
+        found = false;
+      }
+      // Publish only if nobody else did, and only if the root didn't change while we were checking
+      if ( readOnlyState.compareAndSet( state, new ReadOnlyState( root, found ) )
+          && rootFolder.equals( root ) ) {
+        if ( found ) {
+          LOG.log( Level.INFO, "Metastore {0} is read-only ({1} file found): locking is disabled and write "
+              + "operations will be rejected.", new Object[] { root, READONLY_FILE_NAME } );
+        }
+        return found;
+      }
+      // lost a race or the root changed: retry
     }
   }
 

@@ -199,11 +199,12 @@ public class XmlMetaStore extends BaseXmlMetaStore<File> {
    */
   @Override
   protected void lockStore() throws MetaStoreException {
-    boolean waiting = true;
-    long totalTime = 0L;
     if ( isReadOnly() ) {
       return;
     }
+    boolean waiting = true;
+    long totalTime = 0L;
+
     while ( waiting ) {
       File lockFile = new File( rootFile, ".lock" );
       try {
