@@ -199,8 +199,12 @@ public class XmlMetaStore extends BaseXmlMetaStore<File> {
    */
   @Override
   protected void lockStore() throws MetaStoreException {
+    if ( isReadOnly() ) {
+      return;
+    }
     boolean waiting = true;
     long totalTime = 0L;
+
     while ( waiting ) {
       File lockFile = new File( rootFile, ".lock" );
       try {
@@ -231,6 +235,9 @@ public class XmlMetaStore extends BaseXmlMetaStore<File> {
 
   @Override
   protected void unlockStore() {
+    if ( isReadOnly() ) {
+      return;
+    }
     File lockFile = new File( rootFile, ".lock" );
     lockFile.delete();
   }
