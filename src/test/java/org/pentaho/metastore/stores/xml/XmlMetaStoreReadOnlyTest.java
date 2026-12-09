@@ -248,11 +248,19 @@ public class XmlMetaStoreReadOnlyTest {
 
   @Test
   public void readsStillLockWhenNotReadOnly() throws Exception {
-    // A read must create and then remove .lock, so it leaves nothing behind
-    store.getElementTypeByName( NAMESPACE, TYPE_NAME );
-    assertFalse( Files.exists( lockFile ) );
+    final boolean[] listed = { false };
+    XmlMetaStore reader = new XmlMetaStore( tmp.getRoot().getAbsolutePath() ) {
+      @Override
+      protected List<String> listFolders( String folder ) {
+        listed[0] = true;
+        assertTrue( "writable reads must hold the lock", Files.exists( lockFile ) );
+        return super.listFolders( folder );
+      }
+    };
+    reader.getNamespaces();
+    assertTrue( "the read must have reached listFolders", listed[0] );
+    assertFalse( "and released the lock afterwards", Files.exists( lockFile ) );
   }
-
   // ---- toggling -------------------------------------------------------------------------------
 
   @Test
