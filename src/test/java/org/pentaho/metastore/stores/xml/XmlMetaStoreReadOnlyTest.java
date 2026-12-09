@@ -276,4 +276,14 @@ public class XmlMetaStoreReadOnlyTest {
     assertFalse( store.getNamespaces().contains( BaseXmlMetaStore.READONLY_FILE_NAME ) );
     assertEquals( 1, store.getNamespaces().size() );
   }
+
+  @Test
+  public void modeFollowsRootFolderChange() throws Exception {
+    store.createNamespace( "ns2" );                                    // caches "writable" for root A
+    XmlMetaStore other = new XmlMetaStore( tmp.newFolder( "other" ).getAbsolutePath() );
+    Files.createFile( Paths.get( other.getRootFolder() ).resolve( BaseXmlMetaStore.READONLY_FILE_NAME ) );
+
+    store.setRootFolder( other.getRootFolder() );                      // exact path, so root B has the marker
+    assertReadOnlyError( "after root change", () -> store.createNamespace( "ns3" ) );
+  }
 }
