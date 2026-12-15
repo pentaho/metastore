@@ -30,6 +30,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -78,7 +83,8 @@ public class XmlMetaStoreReadOnlyTest {
 
   private void makeReadOnly() throws Exception {
     Files.createFile( readOnlyFile );
-    store = new XmlMetaStore( tmp.getRoot().getAbsolutePath() );   // mode is fixed per instance
+    BaseXmlMetaStore.clearReadOnlyCache();               // equivalent of a restart: the file is read afresh
+    store = new XmlMetaStore( tmp.getRoot().getAbsolutePath() );
   }
 
   /** Simulates another process holding the lock. A locking read would wait the full 10s and fail. */
@@ -230,6 +236,29 @@ public class XmlMetaStoreReadOnlyTest {
     assertFalse( Files.exists( lockFile ) );
   }
 
+  @Test
+  public void readOnlyIsLoggedOncePerRoot() throws Exception {
+    final List<LogRecord> records = new ArrayList<>();
+    Logger logger = Logger.getLogger( BaseXmlMetaStore.class.getName() );
+    Handler handler = new Handler() {
+      @Override public void publish( LogRecord r ) { records.add( r ); }
+      @Override public void flush() { }
+      @Override public void close() { }
+    };
+    logger.addHandler( handler );
+    try {
+      makeReadOnly();
+      for ( int i = 0; i < 3; i++ ) {
+        new XmlMetaStore( tmp.getRoot().getAbsolutePath() ).getNamespaces();
+      }
+      long infos = records.stream().filter( r -> r.getLevel() == Level.INFO
+          && r.getMessage().contains( "read-only" ) ).count();
+      assertEquals( 1, infos );
+    } finally {
+      logger.removeHandler( handler );
+    }
+  }
+
   // ---- normal (not read-only) behavior --------------------------------------------------------
 
   @Test
@@ -265,18 +294,22 @@ public class XmlMetaStoreReadOnlyTest {
   // ---- toggling -------------------------------------------------------------------------------
 
   @Test
-  public void modeIsFixedPerInstanceAndNewInstancesSeeTheChange() throws Exception {
-    store.createNamespace( "ns2" );                      // first use: writable, now cached
-    Files.createFile( readOnlyFile );                    // marker appears while the instance is live
-    store.createNamespace( "ns3" );                      // existing instance is unaffected
-    assertTrue( store.namespaceExists( "ns3" ) );
+  public void modeIsFixedPerRootUntilRestart() throws Exception {
+    store.createNamespace( "ns2" );                       // first use: writable, cached for this root
+    Files.createFile( readOnlyFile );                     // marker appears while the JVM is live
+    store.createNamespace( "ns3" );                       // existing instance unaffected
 
+    new XmlMetaStore( tmp.getRoot().getAbsolutePath() ).createNamespace( "ns4" );   // new instance, same root: still writable
+
+    BaseXmlMetaStore.clearReadOnlyCache();                // "restart": the marker is now seen
     final XmlMetaStore later = new XmlMetaStore( tmp.getRoot().getAbsolutePath() );
-    assertReadOnlyError( "new instance", () -> later.createNamespace( "ns4" ) );
+    assertReadOnlyError( "after restart", () -> later.createNamespace( "ns5" ) );
 
-    Files.delete( readOnlyFile );                        // removal also only affects new instances
-    assertReadOnlyError( "same instance", () -> later.createNamespace( "ns4" ) );
-    new XmlMetaStore( tmp.getRoot().getAbsolutePath() ).createNamespace( "ns4" );
+    Files.delete( readOnlyFile );                         // removal is also ignored until restart
+    assertReadOnlyError( "same root, marker removed", () -> later.createNamespace( "ns5" ) );
+
+    BaseXmlMetaStore.clearReadOnlyCache();                // restart again
+    new XmlMetaStore( tmp.getRoot().getAbsolutePath() ).createNamespace( "ns5" );
   }
 
   @Test
