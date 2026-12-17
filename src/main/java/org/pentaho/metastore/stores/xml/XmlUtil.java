@@ -33,6 +33,8 @@ public class XmlUtil {
   public static final String META_FOLDER_NAME = "metastore";
   /** The file name that stores an element type definition. */
   public static final String ELEMENT_TYPE_FILE_NAME = ".type.xml";
+  /** The file name that marks a metastore as read-only. */
+  public static final String READONLY_FILE_NAME = ".readonly";
 
   private XmlUtil() {
     // hidden
@@ -107,6 +109,10 @@ public class XmlUtil {
     return getElementFilePath( Paths.get( rootFolder ), namespace, elementTypeId, elementId ).toString();
   }
 
+  static Path getReadOnlyFilePath( Path rootFolder ) {
+    return resolvePath( rootFolder, READONLY_FILE_NAME );
+  }
+
   static Path getNamespaceFolderPath( Path rootFolder, String namespace ) {
     return resolvePath( rootFolder, namespace );
   }
@@ -123,8 +129,7 @@ public class XmlUtil {
     return resolvePath( rootFolder, namespace, elementTypeId, elementId + ".xml" );
   }
 
-  // Single choke point: every namespace/elementTypeId/elementId segment from getNamespaceFolder,
-  // getElementTypeFolder, getElementTypeFile, and getElementFile passes through this containment check.
+  // Keep resolved paths within the root while preserving whether the root is relative or absolute.
   private static Path resolvePath( Path rootFolder, String... pathSegments ) {
     Path normalizedRoot = rootFolder.normalize();
     Path resolvedPath = normalizedRoot;
