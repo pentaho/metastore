@@ -19,6 +19,12 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,10 +32,12 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -68,7 +76,7 @@ public class XmlMetaStoreReadOnlyTest {
   public void setUp() throws Exception {
     store = new XmlMetaStore( tmp.getRoot().getAbsolutePath() );
     root = Paths.get( store.getRootFolder() );
-    readOnlyFile = root.resolve( BaseXmlMetaStore.READONLY_FILE_NAME );
+    readOnlyFile = root.resolve( XmlUtil.READONLY_FILE_NAME );
     lockFile = root.resolve( ".lock" );
 
     // Seed some data while the store is still writable
@@ -109,7 +117,7 @@ public class XmlMetaStoreReadOnlyTest {
       fail( label + " should have thrown in read-only mode" );
     } catch ( MetaStoreException e ) {
       assertTrue( label + ": message should mention the marker file, was: " + e.getMessage(),
-        e.getMessage().contains( BaseXmlMetaStore.READONLY_FILE_NAME ) );
+        e.getMessage().contains( XmlUtil.READONLY_FILE_NAME ) );
     }
   }
 
@@ -271,6 +279,79 @@ public class XmlMetaStoreReadOnlyTest {
     }
   }
 
+  @Test
+  public void failedCacheKeyResolutionIsRetried() throws Exception {
+    Path parent = tmp.newFolder( "key-retry" ).toPath();
+    AtomicInteger attempts = new AtomicInteger();
+    XmlMetaStore failingOnce = new XmlMetaStore( parent.toString() ) {
+      @Override
+      protected String getReadOnlyCacheKey( Path rootPath ) throws MetaStoreException {
+        if ( attempts.incrementAndGet() == 1 ) {
+          throw new MetaStoreException( "key unavailable" );
+        }
+        return super.getReadOnlyCacheKey( rootPath );
+      }
+    };
+    Files.createFile( parent.resolve( XmlUtil.META_FOLDER_NAME ).resolve( XmlUtil.READONLY_FILE_NAME ) );
+
+    assertFalse( failingOnce.isReadOnly() );
+    assertTrue( failingOnce.isReadOnly() );
+    assertTrue( failingOnce.isReadOnly() );
+    assertEquals( 3, attempts.get() );
+  }
+
+  @Test
+  public void failedMarkerCheckIsRetriedAndSuccessfulResultIsCached() throws Exception {
+    Path parent = tmp.newFolder( "marker-retry" ).toPath();
+    BaseXmlMetaStore<?> failingOnce = mock( BaseXmlMetaStore.class,
+      withSettings().useConstructor( parent.toString() ).defaultAnswer( CALLS_REAL_METHODS ) );
+    String marker = parent.resolve( XmlUtil.META_FOLDER_NAME ).resolve( XmlUtil.READONLY_FILE_NAME ).toString();
+    when( failingOnce.pathExists( marker ) ).thenThrow( new MetaStoreException( "marker unavailable" ) )
+      .thenReturn( true );
+
+    assertFalse( failingOnce.isReadOnly() );
+    assertTrue( failingOnce.isReadOnly() );
+    assertTrue( failingOnce.isReadOnly() );
+    verify( failingOnce, times( 2 ) ).pathExists( marker );
+  }
+
+  @Test( timeout = 10000 )
+  public void concurrentChecksUseFirstPublishedResult() throws Exception {
+    Path parent = tmp.newFolder( "concurrent-checks" ).toPath();
+    CountDownLatch firstChecked = new CountDownLatch( 1 );
+    CountDownLatch releaseFirst = new CountDownLatch( 1 );
+    XmlMetaStore delayed = new XmlMetaStore( parent.toString() ) {
+      @Override
+      protected boolean pathExists( String path ) {
+        boolean found = super.pathExists( path );
+        firstChecked.countDown();
+        try {
+          if ( !releaseFirst.await( 5, TimeUnit.SECONDS ) ) {
+            throw new AssertionError( "Timed out waiting to publish the first check" );
+          }
+        } catch ( InterruptedException e ) {
+          Thread.currentThread().interrupt();
+          throw new AssertionError( e );
+        }
+        return found;
+      }
+    };
+    XmlMetaStore other = new XmlMetaStore( parent.toString() );
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<Boolean> firstResult = pool.submit( delayed::isReadOnly );
+      assertTrue( firstChecked.await( 5, TimeUnit.SECONDS ) );
+      Files.createFile( parent.resolve( XmlUtil.META_FOLDER_NAME ).resolve( XmlUtil.READONLY_FILE_NAME ) );
+      assertTrue( other.isReadOnly() );
+      releaseFirst.countDown();
+      assertTrue( firstResult.get( 5, TimeUnit.SECONDS ) );
+      assertTrue( delayed.isReadOnly() );
+    } finally {
+      releaseFirst.countDown();
+      pool.shutdownNow();
+    }
+  }
+
   // ---- normal (not read-only) behavior --------------------------------------------------------
 
   @Test
@@ -327,7 +408,7 @@ public class XmlMetaStoreReadOnlyTest {
   @Test
   public void markerFileIsNotListedAsANamespace() throws Exception {
     makeReadOnly();
-    assertFalse( store.getNamespaces().contains( BaseXmlMetaStore.READONLY_FILE_NAME ) );
+    assertFalse( store.getNamespaces().contains( XmlUtil.READONLY_FILE_NAME ) );
     assertEquals( 1, store.getNamespaces().size() );
   }
 
@@ -335,7 +416,7 @@ public class XmlMetaStoreReadOnlyTest {
   public void modeFollowsRootFolderChange() throws Exception {
     store.createNamespace( "ns2" );                                    // caches "writable" for root A
     XmlMetaStore other = new XmlMetaStore( tmp.newFolder( "other" ).getAbsolutePath() );
-    Files.createFile( Paths.get( other.getRootFolder() ).resolve( BaseXmlMetaStore.READONLY_FILE_NAME ) );
+    Files.createFile( Paths.get( other.getRootFolder() ).resolve( XmlUtil.READONLY_FILE_NAME ) );
 
     store.setRootFolder( other.getRootFolder() );                      // exact path, so root B has the marker
     assertReadOnlyError( "after root change", () -> store.createNamespace( "ns3" ) );
