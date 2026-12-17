@@ -29,6 +29,15 @@ public class XmlUtilTest {
         XmlUtil.getElementTypeFolderPath( root, "namespace", "type" ) );
   }
 
+  @Test
+  public void readOnlyPathPreservesRootType() {
+    Path relativeRoot = Paths.get( "bar", "metastore" );
+    Path absoluteRoot = Paths.get( "/tmp/metastore" );
+
+    assertEquals( relativeRoot.resolve( ".readonly" ), XmlUtil.getReadOnlyFilePath( relativeRoot ) );
+    assertEquals( absoluteRoot.resolve( ".readonly" ), XmlUtil.getReadOnlyFilePath( absoluteRoot ) );
+  }
+
   @Test( expected = IllegalArgumentException.class )
   public void rejectsAbsolutePathSegment() {
     XmlUtil.getNamespaceFolderPath( Paths.get( "/tmp/metastore" ), "/tmp" );

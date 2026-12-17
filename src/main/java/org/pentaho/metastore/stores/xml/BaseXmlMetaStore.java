@@ -51,7 +51,6 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore {
   // root path. This is never interpreted by this class directly, but is used to
   // generate paths for subclasses to use.
   private final AtomicReference<Path> rootFolder;
-  public static final String READONLY_FILE_NAME = ".readonly";
   private static final ConcurrentMap<String, Boolean> READ_ONLY_BY_ROOT = new ConcurrentHashMap<>();
 
   /**
@@ -92,28 +91,40 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore {
    * Read-only mode overrides {@code .lock}: locking is skipped entirely, an existing (even stale) {@code .lock}
    * has no effect, and all write operations are rejected.
    * <p>
-   * Never throws: if the check fails, this call behaves as not read-only, the failure is not cached, and the
-   * next call checks again.
+   * Never throws: if the check fails, a warning is logged, this call behaves as not read-only, the failure is not
+   * cached, and the next call checks again.
    */
   protected boolean isReadOnly() {
     Path root = getRootFolderPath();
-    String key = root.toAbsolutePath().normalize().toString();   // same folder, same key
-    Boolean cached = READ_ONLY_BY_ROOT.get( key );
-    if ( cached != null ) {
-      return cached;
-    }
-    boolean found;
     try {
-      found = pathExists( root.resolve( READONLY_FILE_NAME ).toString() );
+      String key = getReadOnlyCacheKey( root );
+      Boolean cached = READ_ONLY_BY_ROOT.get( key );
+      if ( cached != null ) {
+        return cached;
+      }
+      boolean found = pathExists( XmlUtil.getReadOnlyFilePath( root ).toString() );
+      Boolean prev = READ_ONLY_BY_ROOT.putIfAbsent( key, found );
+      if ( prev == null && found ) {
+        LOG.log( Level.INFO, "Metastore {0} is read-only ({1} found): locking disabled, writes rejected.",
+            new Object[] { root, XmlUtil.READONLY_FILE_NAME } );
+      }
+      return prev != null ? prev : found;
     } catch ( MetaStoreException e ) {
+      LOG.log( Level.WARNING, "Unable to check read-only marker for metastore {0}; retrying on next use.", root );
       return false;                                              // don't cache a failed check
     }
-    Boolean prev = READ_ONLY_BY_ROOT.putIfAbsent( key, found );
-    if ( prev == null && found ) {
-      LOG.log( Level.INFO, "Metastore {0} is read-only ({1} found): locking disabled, writes rejected.",
-          new Object[] { key, READONLY_FILE_NAME } );
-    }
-    return prev != null ? prev : found;
+  }
+
+  /**
+   * Identifies the physical metastore root for the JVM-wide read-only cache.
+   * Subclasses using non-local storage must include their storage location.
+   *
+   * @param root the metastore root path
+   * @return the cache key for the root
+   * @throws MetaStoreException if the root cannot be resolved
+   */
+  protected String getReadOnlyCacheKey( Path root ) throws MetaStoreException {
+    return root.toAbsolutePath().normalize().toString();
   }
 
   static void clearReadOnlyCache() {   // test hook: simulates a JVM restart
@@ -122,7 +133,7 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore {
 
   protected void assertWritable() throws MetaStoreException {
     if ( isReadOnly() ) {
-      throw new MetaStoreException( "This metastore is read-only because the '" + READONLY_FILE_NAME
+      throw new MetaStoreException( "This metastore is read-only because the '" + XmlUtil.READONLY_FILE_NAME
           + "' file exists in " + getRootFolder() + ". Remove that file to allow changes." );
     }
   }
