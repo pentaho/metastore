@@ -16,6 +16,7 @@ package org.pentaho.metastore.stores.xml;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
@@ -34,7 +35,6 @@ import org.pentaho.metastore.api.exceptions.MetaStoreElementExistException;
 import org.pentaho.metastore.api.exceptions.MetaStoreElementTypeExistsException;
 import org.pentaho.metastore.api.exceptions.MetaStoreException;
 import org.pentaho.metastore.api.exceptions.MetaStoreNamespaceExistsException;
-import java.util.Collections;
 
 /**
  * An abstract base class for XML file-based metastores.
@@ -94,7 +94,7 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
    * cached, and the next call checks again.
    */
   protected boolean isReadOnly() {
-    Path root = Paths.get( rootFolder );
+    Path root = Paths.get( rootFolder ).normalize();
     try {
       String key = getReadOnlyCacheKey( root );
       Boolean cached = READ_ONLY_BY_ROOT.get( key );

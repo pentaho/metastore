@@ -281,11 +281,13 @@ public class XmlMetaStoreReadOnlyTest {
 
   @Test
   public void relativeRootsUseStorageSpecificCacheKeys() throws Exception {
-    Path relativeRoot = Paths.get( "relative", "metastore" );
-    String marker = relativeRoot.resolve( XmlUtil.READONLY_FILE_NAME ).toString();
+    Path relativeRoot = Paths.get( "relative", "unused", "..", "metastore" );
+    Path normalizedRoot = relativeRoot.normalize();
+    String marker = normalizedRoot.resolve( XmlUtil.READONLY_FILE_NAME ).toString();
     XmlMetaStore readOnly = new XmlMetaStore( tmp.newFolder( "read-only-storage" ).toString() ) {
       @Override
       protected String getReadOnlyCacheKey( Path rootPath ) {
+        assertEquals( normalizedRoot, rootPath );
         return "read-only:" + rootPath;
       }
 
@@ -298,6 +300,7 @@ public class XmlMetaStoreReadOnlyTest {
     XmlMetaStore writable = new XmlMetaStore( tmp.newFolder( "writable-storage" ).toString() ) {
       @Override
       protected String getReadOnlyCacheKey( Path rootPath ) {
+        assertEquals( normalizedRoot, rootPath );
         return "writable:" + rootPath;
       }
 
