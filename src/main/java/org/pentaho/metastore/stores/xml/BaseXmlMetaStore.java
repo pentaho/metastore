@@ -13,9 +13,17 @@
 
 package org.pentaho.metastore.stores.xml;
 
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ConcurrentHashMap;
+
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import org.pentaho.metastore.api.BaseMetaStore;
 import org.pentaho.metastore.api.IMetaStore;
@@ -27,7 +35,6 @@ import org.pentaho.metastore.api.exceptions.MetaStoreElementExistException;
 import org.pentaho.metastore.api.exceptions.MetaStoreElementTypeExistsException;
 import org.pentaho.metastore.api.exceptions.MetaStoreException;
 import org.pentaho.metastore.api.exceptions.MetaStoreNamespaceExistsException;
-import java.util.Collections;
 
 /**
  * An abstract base class for XML file-based metastores.
@@ -38,10 +45,12 @@ import java.util.Collections;
  */
 public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMetaStore {
 
+  private static final Logger LOG = Logger.getLogger( BaseXmlMetaStore.class.getName() );
   private final XmlMetaStoreCache metaStoreCache;
   // root path. This is never interpreted by this class directly, but is used to
   // generate paths for subclasses to use.
   private volatile String rootFolder;
+  private static final ConcurrentMap<String, Boolean> READ_ONLY_BY_ROOT = new ConcurrentHashMap<>();
 
   /**
    *
@@ -70,6 +79,65 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
   }
 
   /**
+   * True if a {@code .readonly} marker file exists at the root of this metastore.
+   * <p>
+   * The marker is intended to be deployed with the metastore, not created or removed at runtime. It is checked
+   * once per root folder, on first use, and the result is kept for the life of the JVM and shared by all
+   * instances using that root. Creating or removing the file has no effect until the JVM restarts (for example,
+   * each Kitchen or Pan run is a new JVM and sees the current state; a long-lived server must be restarted).
+   * The read-only state is logged once per root.
+   * <p>
+   * Read-only mode overrides {@code .lock}: locking is skipped entirely, an existing (even stale) {@code .lock}
+   * has no effect, and all write operations are rejected.
+   * <p>
+   * Never throws: if the check fails, a warning is logged, this call behaves as not read-only, the failure is not
+   * cached, and the next call checks again.
+   */
+  protected boolean isReadOnly() {
+    Path root = Paths.get( rootFolder ).normalize();
+    try {
+      String key = getReadOnlyCacheKey( root );
+      Boolean cached = READ_ONLY_BY_ROOT.get( key );
+      if ( cached != null ) {
+        return cached;
+      }
+      boolean found = pathExists( XmlUtil.getReadOnlyFilePath( root ).toString() );
+      Boolean prev = READ_ONLY_BY_ROOT.putIfAbsent( key, found );
+      if ( prev == null && found ) {
+        LOG.log( Level.INFO, "Metastore {0} is read-only ({1} found): locking disabled, writes rejected.",
+            new Object[] { root, XmlUtil.READONLY_FILE_NAME } );
+      }
+      return prev != null ? prev : found;
+    } catch ( MetaStoreException e ) {
+      LOG.log( Level.WARNING, "Unable to check read-only marker for metastore {0}; retrying on next use.", root );
+      return false;                                              // don't cache a failed check
+    }
+  }
+
+  /**
+   * Identifies the physical metastore root for the JVM-wide read-only cache.
+   * Subclasses using non-local storage must include their storage location.
+   *
+   * @param root the metastore root path
+   * @return the cache key for the root
+   * @throws MetaStoreException if the root cannot be resolved
+   */
+  protected String getReadOnlyCacheKey( Path root ) throws MetaStoreException {
+    return root.toAbsolutePath().normalize().toString();
+  }
+
+  static void clearReadOnlyCache() {   // test hook: simulates a JVM restart
+    READ_ONLY_BY_ROOT.clear();
+  }
+
+  protected void assertWritable() throws MetaStoreException {
+    if ( isReadOnly() ) {
+      throw new MetaStoreException( "This metastore is read-only because the '" + XmlUtil.READONLY_FILE_NAME
+          + "' file exists in " + getRootFolder() + ". Remove that file to allow changes." );
+    }
+  }
+
+  /**
    * @return the rootFolder in use
    */
   public String getRootFolder() {
@@ -77,13 +145,17 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
   }
 
   /**
-   * Set the root folder. This will be the exact path that the metastore will operate in (namespaces will be created
-   * immediately below this). It will not have XmlUtil.META_FOLDER_NAME appended.
-   *
+   * Test-only hook to set the exact root path (namespaces will be created immediately below this).
+   * It will not have XmlUtil.META_FOLDER_NAME appended.
+   * <p>
+   * Must not be called concurrently with metastore operations. Production callers must create a new metastore
+   * instance to use a different root.
+   * <p>
+   * The JVM-wide .readonly cache is unchanged; the new root's marker is checked on first use only if not already cached.
    *
    * @param rootFolder
    */
-  public void setRootFolder( String rootFolder ) {
+  void setRootFolder( String rootFolder ) {
     this.rootFolder = rootFolder;
   }
 
@@ -110,6 +182,7 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
 
   @Override
   public synchronized void createNamespace( String namespace ) throws MetaStoreException {
+    assertWritable();
     lockStore();
     try {
       String path = XmlUtil.getNamespaceFolder( rootFolder, namespace );
@@ -126,6 +199,7 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
 
   @Override
   public synchronized void deleteNamespace( String namespace ) throws MetaStoreException {
+    assertWritable();
     lockStore();
     try {
       String path = XmlUtil.getNamespaceFolder( rootFolder, namespace );
@@ -246,6 +320,7 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
   @Override
   public synchronized void createElementType( String namespace, IMetaStoreElementType elementType )
     throws MetaStoreException {
+    assertWritable();
     lockStore();
     try {
       // In the case of a file, the ID is the name
@@ -285,6 +360,7 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
   @Override
   public synchronized void updateElementType( String namespace, IMetaStoreElementType elementType )
     throws MetaStoreException {
+    assertWritable();
     lockStore();
     try {
       String elementTypeFolder = XmlUtil.getElementTypeFolder( rootFolder, namespace, elementType.getName() );
@@ -312,6 +388,7 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
   @Override
   public synchronized void deleteElementType( String namespace, IMetaStoreElementType elementType )
     throws MetaStoreException {
+    assertWritable();
     lockStore();
     try {
       String elementTypeFilename = XmlUtil.getElementTypeFile( rootFolder, namespace, elementType.getName() );
@@ -501,6 +578,7 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
   public synchronized void createElement( String namespace, IMetaStoreElementType elementType,
       IMetaStoreElement element )
     throws MetaStoreException {
+    assertWritable();
     lockStore();
     try {
       // In the case of a file, the ID is the name
@@ -540,7 +618,7 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
       throw new MetaStoreException( "The element type '" + elementType.getName()
           + "' needs to explicitly belong to the meta store in which you are updating." );
     }
-
+    assertWritable();
     lockStore();
     try {
       String elementFilename =
@@ -564,6 +642,7 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
   @Override
   public synchronized void deleteElement( String namespace, IMetaStoreElementType elementType, String elementId )
     throws MetaStoreException {
+    assertWritable();
     lockStore();
     try {
       String elementFilename = XmlUtil.getElementFile( rootFolder, namespace, elementType.getName(), elementId );
@@ -596,17 +675,18 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
 
   /**
    * Create a directory at the provided absolute path
-   *
+   * Write primitive. Callers must call assertWritable() first; do not call from read paths.
    *
    * @param path
    *          absolute path
    * @return true if it was created, false if it already exists
+
    */
   protected abstract boolean createDirectory( String path ) throws MetaStoreException;
 
   /**
    * Delete the target at the provided absolute path. This may fail if the target is a directory and is not empty.
-   *
+   * Write primitive. Callers must call assertWritable() first; do not call from read paths.
    *
    * @param path
    *          absolute path
