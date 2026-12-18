@@ -13,13 +13,17 @@
 
 package org.pentaho.metastore.stores.xml;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ConcurrentHashMap;
+
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import org.pentaho.metastore.api.BaseMetaStore;
 import org.pentaho.metastore.api.IMetaStore;
@@ -31,10 +35,6 @@ import org.pentaho.metastore.api.exceptions.MetaStoreElementExistException;
 import org.pentaho.metastore.api.exceptions.MetaStoreElementTypeExistsException;
 import org.pentaho.metastore.api.exceptions.MetaStoreException;
 import org.pentaho.metastore.api.exceptions.MetaStoreNamespaceExistsException;
-import java.util.Collections;
-
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
  * An abstract base class for XML file-based metastores.
@@ -45,13 +45,12 @@ import java.util.logging.Logger;
  */
 public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMetaStore {
 
+  private static final Logger LOG = Logger.getLogger( BaseXmlMetaStore.class.getName() );
   private final XmlMetaStoreCache metaStoreCache;
   // root path. This is never interpreted by this class directly, but is used to
   // generate paths for subclasses to use.
   private volatile String rootFolder;
   private static final ConcurrentMap<String, Boolean> READ_ONLY_BY_ROOT = new ConcurrentHashMap<>();
-
-  private static final Logger LOG = Logger.getLogger( BaseXmlMetaStore.class.getName() );
 
   /**
    *
@@ -95,7 +94,7 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
    * cached, and the next call checks again.
    */
   protected boolean isReadOnly() {
-    Path root = Paths.get( rootFolder );
+    Path root = Paths.get( rootFolder ).normalize();
     try {
       String key = getReadOnlyCacheKey( root );
       Boolean cached = READ_ONLY_BY_ROOT.get( key );
@@ -676,17 +675,18 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
 
   /**
    * Create a directory at the provided absolute path
-   *
+   * Write primitive. Callers must call assertWritable() first; do not call from read paths.
    *
    * @param path
    *          absolute path
    * @return true if it was created, false if it already exists
+
    */
   protected abstract boolean createDirectory( String path ) throws MetaStoreException;
 
   /**
    * Delete the target at the provided absolute path. This may fail if the target is a directory and is not empty.
-   *
+   * Write primitive. Callers must call assertWritable() first; do not call from read paths.
    *
    * @param path
    *          absolute path
