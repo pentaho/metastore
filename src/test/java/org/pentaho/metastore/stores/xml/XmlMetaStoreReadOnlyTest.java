@@ -280,12 +280,48 @@ public class XmlMetaStoreReadOnlyTest {
   }
 
   @Test
+  public void relativeRootsUseStorageSpecificCacheKeys() throws Exception {
+    Path relativeRoot = Paths.get( "relative", "metastore" );
+    String marker = relativeRoot.resolve( XmlUtil.READONLY_FILE_NAME ).toString();
+    XmlMetaStore readOnly = new XmlMetaStore( tmp.newFolder( "read-only-storage" ).toString() ) {
+      @Override
+      protected String getReadOnlyCacheKey( Path rootPath ) {
+        return "read-only:" + rootPath;
+      }
+
+      @Override
+      protected boolean pathExists( String path ) {
+        assertEquals( marker, path );
+        return true;
+      }
+    };
+    XmlMetaStore writable = new XmlMetaStore( tmp.newFolder( "writable-storage" ).toString() ) {
+      @Override
+      protected String getReadOnlyCacheKey( Path rootPath ) {
+        return "writable:" + rootPath;
+      }
+
+      @Override
+      protected boolean pathExists( String path ) {
+        assertEquals( marker, path );
+        return false;
+      }
+    };
+    readOnly.setRootFolder( relativeRoot.toString() );
+    writable.setRootFolder( relativeRoot.toString() );
+    BaseXmlMetaStore.clearReadOnlyCache();
+
+    assertTrue( readOnly.isReadOnly() );
+    assertFalse( writable.isReadOnly() );
+  }
+
+  @Test
   public void failedCacheKeyResolutionIsRetried() throws Exception {
     Path parent = tmp.newFolder( "key-retry" ).toPath();
     AtomicInteger attempts = new AtomicInteger();
     XmlMetaStore failingOnce = new XmlMetaStore( parent.toString() ) {
       @Override
-      protected String getReadOnlyCacheKey( String rootPath ) throws MetaStoreException {
+      protected String getReadOnlyCacheKey( Path rootPath ) throws MetaStoreException {
         if ( attempts.incrementAndGet() == 1 ) {
           throw new MetaStoreException( "key unavailable" );
         }

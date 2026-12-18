@@ -62,7 +62,7 @@ public class XmlUtil {
   }
 
   static Path getReadOnlyFilePath( Path rootFolder ) {
-    return rootFolder.resolve( READONLY_FILE_NAME );
+    return rootFolder.normalize().resolve( READONLY_FILE_NAME );
   }
 
   public static DocumentBuilderFactory createSafeDocumentBuilderFactory() throws ParserConfigurationException {
