@@ -13,9 +13,17 @@
 
 package org.pentaho.metastore.stores.xml;
 
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ConcurrentHashMap;
+
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import org.pentaho.metastore.api.BaseMetaStore;
 import org.pentaho.metastore.api.IMetaStore;
@@ -27,11 +35,6 @@ import org.pentaho.metastore.api.exceptions.MetaStoreElementExistException;
 import org.pentaho.metastore.api.exceptions.MetaStoreElementTypeExistsException;
 import org.pentaho.metastore.api.exceptions.MetaStoreException;
 import org.pentaho.metastore.api.exceptions.MetaStoreNamespaceExistsException;
-import java.util.Collections;
-import java.util.concurrent.atomic.AtomicReference;
-
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
  * An abstract base class for XML file-based metastores.
@@ -42,14 +45,12 @@ import java.util.logging.Logger;
  */
 public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMetaStore {
 
+  private static final Logger LOG = Logger.getLogger( BaseXmlMetaStore.class.getName() );
   private final XmlMetaStoreCache metaStoreCache;
   // root path. This is never interpreted by this class directly, but is used to
   // generate paths for subclasses to use.
   private volatile String rootFolder;
-  public static final String READONLY_FILE_NAME = ".readonly";
-  private final AtomicReference<ReadOnlyState> readOnlyState = new AtomicReference<>();
-
-  private static final Logger LOG = Logger.getLogger( BaseXmlMetaStore.class.getName() );
+  private static final ConcurrentMap<String, Boolean> READ_ONLY_BY_ROOT = new ConcurrentHashMap<>();
 
   /**
    *
@@ -77,58 +78,61 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
     return new AutomaticXmlMetaStoreCache();
   }
 
-  private static final class ReadOnlyState {
-    private final String root;
-    private final boolean readOnly;
-
-    private ReadOnlyState( String root, boolean readOnly ) {
-      this.root = root;
-      this.readOnly = readOnly;
-    }
-  }
-
   /**
    * True if a {@code .readonly} marker file exists at the root of this metastore.
    * <p>
    * The marker is intended to be deployed with the metastore, not created or removed at runtime. It is checked
-   * once per root folder, on first use, and the result is kept while the root stays the same. Creating or
-   * removing the file has no effect on an existing instance; it applies to instances created afterwards (for
-   * example each new Kitchen run) or after a restart of a long-lived server. If the root folder is changed with
-   * {@code setRootFolder}, the marker is checked again for the new root.
+   * once per root folder, on first use, and the result is kept for the life of the JVM and shared by all
+   * instances using that root. Creating or removing the file has no effect until the JVM restarts (for example,
+   * each Kitchen or Pan run is a new JVM and sees the current state; a long-lived server must be restarted).
+   * The read-only state is logged once per root.
    * <p>
    * Read-only mode overrides {@code .lock}: locking is skipped entirely, an existing (even stale) {@code .lock}
    * has no effect, and all write operations are rejected.
-   * Never throws: if the check fails, the store behaves as before (not read-only).
+   * <p>
+   * Never throws: if the check fails, a warning is logged, this call behaves as not read-only, the failure is not
+   * cached, and the next call checks again.
    */
   protected boolean isReadOnly() {
-    while ( true ) {
-      String root = rootFolder;
-      ReadOnlyState state = readOnlyState.get();
-      if ( state != null && state.root.equals( root ) ) {
-        return state.readOnly;                       // cached answer for this exact root
+    Path root = Paths.get( rootFolder ).normalize();
+    try {
+      String key = getReadOnlyCacheKey( root );
+      Boolean cached = READ_ONLY_BY_ROOT.get( key );
+      if ( cached != null ) {
+        return cached;
       }
-      boolean found;
-      try {
-        found = pathExists( root + "/" + READONLY_FILE_NAME );
-      } catch ( MetaStoreException e ) {
-        found = false;
+      boolean found = pathExists( XmlUtil.getReadOnlyFilePath( root ).toString() );
+      Boolean prev = READ_ONLY_BY_ROOT.putIfAbsent( key, found );
+      if ( prev == null && found ) {
+        LOG.log( Level.INFO, "Metastore {0} is read-only ({1} found): locking disabled, writes rejected.",
+            new Object[] { root, XmlUtil.READONLY_FILE_NAME } );
       }
-      // Publish only if nobody else did, and only if the root didn't change while we were checking
-      if ( readOnlyState.compareAndSet( state, new ReadOnlyState( root, found ) )
-          && rootFolder.equals( root ) ) {
-        if ( found ) {
-          LOG.log( Level.INFO, "Metastore {0} is read-only ({1} file found): locking is disabled and write "
-              + "operations will be rejected.", new Object[] { root, READONLY_FILE_NAME } );
-        }
-        return found;
-      }
-      // lost a race or the root changed: retry
+      return prev != null ? prev : found;
+    } catch ( MetaStoreException e ) {
+      LOG.log( Level.WARNING, "Unable to check read-only marker for metastore {0}; retrying on next use.", root );
+      return false;                                              // don't cache a failed check
     }
+  }
+
+  /**
+   * Identifies the physical metastore root for the JVM-wide read-only cache.
+   * Subclasses using non-local storage must include their storage location.
+   *
+   * @param root the metastore root path
+   * @return the cache key for the root
+   * @throws MetaStoreException if the root cannot be resolved
+   */
+  protected String getReadOnlyCacheKey( Path root ) throws MetaStoreException {
+    return root.toAbsolutePath().normalize().toString();
+  }
+
+  static void clearReadOnlyCache() {   // test hook: simulates a JVM restart
+    READ_ONLY_BY_ROOT.clear();
   }
 
   protected void assertWritable() throws MetaStoreException {
     if ( isReadOnly() ) {
-      throw new MetaStoreException( "This metastore is read-only because the '" + READONLY_FILE_NAME
+      throw new MetaStoreException( "This metastore is read-only because the '" + XmlUtil.READONLY_FILE_NAME
           + "' file exists in " + getRootFolder() + ". Remove that file to allow changes." );
     }
   }
@@ -141,13 +145,17 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
   }
 
   /**
-   * Set the root folder. This will be the exact path that the metastore will operate in (namespaces will be created
-   * immediately below this). It will not have XmlUtil.META_FOLDER_NAME appended.
-   *
+   * Test-only hook to set the exact root path (namespaces will be created immediately below this).
+   * It will not have XmlUtil.META_FOLDER_NAME appended.
+   * <p>
+   * Must not be called concurrently with metastore operations. Production callers must create a new metastore
+   * instance to use a different root.
+   * <p>
+   * The JVM-wide .readonly cache is unchanged; the new root's marker is checked on first use only if not already cached.
    *
    * @param rootFolder
    */
-  public void setRootFolder( String rootFolder ) {
+  void setRootFolder( String rootFolder ) {
     this.rootFolder = rootFolder;
   }
 
@@ -667,17 +675,18 @@ public abstract class BaseXmlMetaStore<T> extends BaseMetaStore implements IMeta
 
   /**
    * Create a directory at the provided absolute path
-   *
+   * Write primitive. Callers must call assertWritable() first; do not call from read paths.
    *
    * @param path
    *          absolute path
    * @return true if it was created, false if it already exists
+
    */
   protected abstract boolean createDirectory( String path ) throws MetaStoreException;
 
   /**
    * Delete the target at the provided absolute path. This may fail if the target is a directory and is not empty.
-   *
+   * Write primitive. Callers must call assertWritable() first; do not call from read paths.
    *
    * @param path
    *          absolute path

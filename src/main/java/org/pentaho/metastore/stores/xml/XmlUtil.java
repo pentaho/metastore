@@ -14,6 +14,7 @@
 package org.pentaho.metastore.stores.xml;
 
 import java.io.File;
+import java.nio.file.Path;
 
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
@@ -26,6 +27,8 @@ public class XmlUtil {
 
   public static final String META_FOLDER_NAME = "metastore";
   public static final String ELEMENT_TYPE_FILE_NAME = ".type.xml";
+  /** The file name that marks a metastore as read-only. */
+  public static final String READONLY_FILE_NAME = ".readonly";
 
   public static String getNodeValue( Node node ) {
     if ( node == null ) {
@@ -58,6 +61,9 @@ public class XmlUtil {
     return getElementTypeFolder( rootFolder, namespace, elementTypeId ) + File.separator + elementId + ".xml";
   }
 
+  static Path getReadOnlyFilePath( Path rootFolder ) {
+    return rootFolder.normalize().resolve( READONLY_FILE_NAME );
+  }
 
   public static DocumentBuilderFactory createSafeDocumentBuilderFactory() throws ParserConfigurationException {
     DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();

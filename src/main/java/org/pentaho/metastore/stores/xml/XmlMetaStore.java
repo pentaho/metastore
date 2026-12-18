@@ -193,7 +193,6 @@ public class XmlMetaStore extends BaseXmlMetaStore<File> {
 
   /**
    * Create a .lock file in the store root folder. If it already exists, wait until it becomes available.
-   * 
    * <p>
    * If the store is read-only (a .readonly file exists in the root folder), this returns immediately without
    * creating or waiting on .lock. An existing .lock file is ignored.
@@ -204,11 +203,10 @@ public class XmlMetaStore extends BaseXmlMetaStore<File> {
   @Override
   protected void lockStore() throws MetaStoreException {
     if ( isReadOnly() ) {
-      return;
+      return;   // read-only: no .lock is created or waited on
     }
     boolean waiting = true;
     long totalTime = 0L;
-
     while ( waiting ) {
       File lockFile = new File( rootFile, ".lock" );
       try {
@@ -244,7 +242,7 @@ public class XmlMetaStore extends BaseXmlMetaStore<File> {
   @Override
   protected void unlockStore() {
     if ( isReadOnly() ) {
-      return;
+      return;   // read-only: no .lock is created or waited on
     }
     File lockFile = new File( rootFile, ".lock" );
     lockFile.delete();
