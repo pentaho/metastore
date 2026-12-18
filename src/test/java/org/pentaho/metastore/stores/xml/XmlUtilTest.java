@@ -29,4 +29,11 @@ public class XmlUtilTest {
     assertEquals( relativeRoot.resolve( ".readonly" ), XmlUtil.getReadOnlyFilePath( relativeRoot ) );
     assertEquals( absoluteRoot.resolve( ".readonly" ), XmlUtil.getReadOnlyFilePath( absoluteRoot ) );
   }
+
+  @Test
+  public void readOnlyPathNormalizesRelativeRoot() {
+    Path root = Paths.get( "bar", "..", "metastore" );
+
+    assertEquals( Paths.get( "metastore", ".readonly" ), XmlUtil.getReadOnlyFilePath( root ) );
+  }
 }
